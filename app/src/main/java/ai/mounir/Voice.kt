@@ -99,6 +99,8 @@ class Voice(private val ctx: Context) {
 
     private fun speakPhone(text: String, done: () -> Unit) {
         after = done
+        val pick = ctx.getSharedPreferences("mounir", Context.MODE_PRIVATE).getInt("voice", 0)
+        tts.setPitch(floatArrayOf(1f, 0.75f, 1.15f, 0.6f, 1.35f, 1.5f, 1.7f, 1.25f).getOrElse(pick) { 1f })
         val i = ctx.getSharedPreferences("mounir", Context.MODE_PRIVATE).getInt("dialect", 0)
         tts.setLanguage(Locale.forLanguageTag(Gemini.LOCALES.getOrElse(i) { "ar-MA" }))
         if (!ready || tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id.toString()) != TextToSpeech.SUCCESS) {

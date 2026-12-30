@@ -15,6 +15,22 @@ class Clicker : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() {}
 
+    // up = next video
+    fun swipe(up: Boolean) {
+        val m = resources.displayMetrics
+        val x = m.widthPixels / 2f
+        val low = m.heightPixels * 0.75f
+        val high = m.heightPixels * 0.25f
+        val path = Path().apply {
+            moveTo(x, if (up) low else high)
+            lineTo(x, if (up) high else low)
+        }
+        dispatchGesture(
+            GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 250)).build(),
+            null, null
+        )
+    }
+
     fun tap(x: Float, y: Float) {
         val path = Path().apply { moveTo(x, y) }
         dispatchGesture(

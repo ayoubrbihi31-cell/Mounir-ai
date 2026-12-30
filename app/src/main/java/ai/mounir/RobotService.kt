@@ -35,7 +35,6 @@ class RobotService : Service() {
     private lateinit var shot: ScreenShot
     private lateinit var voice: Voice
     private var talking = false
-    private var pending: Pair<Float, Float>? = null
     private var arrow: TextView? = null
     private lateinit var params: WindowManager.LayoutParams
     private val history = ArrayList<Pair<String, String>>()
@@ -210,24 +209,39 @@ class RobotService : Service() {
         arrow = null
     }
 
-    private fun click(p: Pair<Float, Float>) {
+    private fun act(job: (Clicker) -> Unit, wait: Long) {
         val c = Clicker.me
         if (c == null) {
             reply("خاصك تفعل منير فإمكانية الوصول من الإعدادات.", false)
             return
         }
         busy = true
-        hideBubble()
-        unpoint()
-        root?.visibility = android.view.View.GONE
+        say("✅", 0)
         handler.postDelayed({
-            c.tap(p.first, p.second)
+            unpoint()
+            root?.visibility = android.view.View.GONE
             handler.postDelayed({
-                root?.visibility = android.view.View.VISIBLE
-                busy = false
-                ask("كليكيتي. قول ليا بختصار شنو بان دابا.")
-            }, 1500)
-        }, 300)
+                job(c)
+                handler.postDelayed({
+                    root?.visibility = android.view.View.VISIBLE
+                    busy = false
+                    talking = true
+                    listen("")
+                }, 500)
+            }, 100)
+        }, wait)
+    }
+
+    // simple commands run at once, without asking Gemini
+    private fun heard(text: String) {
+        val next = Regex("(بدل|دوز).*(فيديو|ريلز)|(فيديو|ريلز).*(الجاي|التالي)|هبط|next video")
+        val back = Regex("(فيديو|ريلز).*(اللي فات|السابق)|طلع الفوق|previous video")
+        when {
+            Regex("^(سكت|صافي|stop)").containsMatchIn(text) -> { voice.stop(); talking = false; hideBubble() }
+            back.containsMatchIn(text) -> act({ it.swipe(false) }, 0)
+            next.containsMatchIn(text) -> act({ it.swipe(true) }, 0)
+            else -> ask(text)
+        }
     }
 
     private fun ask(said: String) {
@@ -258,7 +272,12 @@ class RobotService : Service() {
                     val past = history.toList()
                     thread {
                         val r = try {
-                            Gemini.explain(key, model, picture, said, past, dialect)
+                            var a = Gemini.explain(key, model, picture, said, past, dialect)
+                            if (!a.ok && a.say.contains("503")) {
+                                Thread.sleep(1000)
+                                a = Gemini.explain(key, model, picture, said, past, dialect)
+                            }
+                            a
                         } catch (e: Exception) {
                             Gemini.Reply("سمح ليا، ما قدرتش نتصل. شوف الأنترنيت.", ok = false)
                         }
@@ -273,13 +292,6 @@ class RobotService : Service() {
     }
 
     private fun handle(said: String, r: Gemini.Reply) {
-        val wanted = pending
-        pending = null
-        if (r.ok && r.confirm && wanted != null) {
-            history.add(said to r.say)
-            click(wanted)
-            return
-        }
         if (r.lang in Gemini.DIALECTS.indices) {
             getSharedPreferences("mounir", MODE_PRIVATE).edit().putInt("dialect", r.lang).apply()
         }
@@ -287,14 +299,18 @@ class RobotService : Service() {
             history.add(said to r.say)
             while (history.size > 6) history.removeAt(0)
         }
-        reply(r.say, r.ok)
-        if (r.ok && r.x in 0..1000 && r.y in 0..1000) {
-            val m = android.util.DisplayMetrics()
-            @Suppress("DEPRECATION")
-            wm.defaultDisplay.getRealMetrics(m)
-            val p = r.x * m.widthPixels / 1000f to r.y * m.heightPixels / 1000f
-            point(p.first, p.second)
-            if (r.tap) pending = p
+        val found = r.ok && r.x in 0..1000 && r.y in 0..1000
+        val m = android.util.DisplayMetrics()
+        @Suppress("DEPRECATION")
+        wm.defaultDisplay.getRealMetrics(m)
+        val x = r.x * m.widthPixels / 1000f
+        val y = r.y * m.heightPixels / 1000f
+        if (found && r.tap) {
+            point(x, y)
+            act({ it.tap(x, y) }, 350)
+        } else {
+            reply(r.say, r.ok)
+            if (found) point(x, y)
         }
     }
 
@@ -306,7 +322,12 @@ class RobotService : Service() {
 
     private fun listen(answer: String) {
         say("$answer\n\n🎤 كنسمعك...", 0)
-        voice.listen({ text -> talking = false; ask(text) }) { error ->
+        voice.listen({ text -> talking = false; heard(text) }) { error ->
+            // silence or a busy recognizer: keep listening
+            if (error in 5..8) {
+                handler.postDelayed({ listen(answer) }, 300)
+                return@listen
+            }
             talking = false
             say("$answer\n\n🎤 سمح ليا، ما سمعتكش (خطأ $error). كليكي عليا.", 0)
         }
