@@ -38,12 +38,19 @@ class MainActivity : Activity() {
             textSize = 32f
             setTextColor(Color.parseColor("#8B5CF6"))
         })
+        val main = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val set = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
         status = TextView(this).apply {
             textSize = 16f
             setTextColor(Color.parseColor("#38BDF8"))
             setPadding(0, pad / 2, 0, pad / 2)
         }
         col.addView(status)
+        col.addView(main)
+        col.addView(set)
 
         val prefs = getSharedPreferences("mounir", MODE_PRIVATE)
         fun field(h: String, type: Int): EditText {
@@ -53,7 +60,7 @@ class MainActivity : Activity() {
                 setTextColor(Color.WHITE)
                 setHintTextColor(Color.GRAY)
             }
-            col.addView(e)
+            set.addView(e)
             return e
         }
         val key = field(
@@ -64,7 +71,7 @@ class MainActivity : Activity() {
         model.setText(prefs.getString("model", Gemini.DEFAULT_MODEL))
 
         fun choice(title: String, names: List<String>, selected: Int): Spinner {
-            col.addView(TextView(this).apply {
+            set.addView(TextView(this).apply {
                 text = title
                 setTextColor(Color.parseColor("#38BDF8"))
             })
@@ -78,19 +85,34 @@ class MainActivity : Activity() {
             val s = Spinner(this)
             s.adapter = adapter
             s.setSelection(selected.coerceIn(0, names.size - 1))
-            col.addView(s)
+            set.addView(s)
             return s
         }
         val voice = choice("الصوت", Gemini.VOICES.map { it.first }, prefs.getInt("voice", 0))
         val dialect = choice("اللهجة", Gemini.DIALECTS.map { it.first }, prefs.getInt("dialect", 0))
 
-        fun btn(t: String, f: () -> Unit) {
-            col.addView(Button(this).apply {
+        val fast = android.widget.CheckBox(this).apply {
+            text = "جواب سريع (صوت التيليفون)"
+            setTextColor(Color.WHITE)
+            isChecked = prefs.getBoolean("fast", true)
+        }
+        set.addView(fast)
+
+        // the dialect may have been changed by voice
+        fun open(show: Boolean) {
+            dialect.setSelection(prefs.getInt("dialect", 0))
+            set.visibility = if (show) View.VISIBLE else View.GONE
+            main.visibility = if (show) View.GONE else View.VISIBLE
+        }
+
+        fun btn(box: LinearLayout, t: String, f: () -> Unit) {
+            box.addView(Button(this).apply {
                 text = t
                 setOnClickListener { f() }
             })
         }
-        btn("احفظ الإعدادات") {
+        btn(set, "احفظ ورجع") {
+            val f = fast.isChecked
             val edit = prefs.edit()
             val k = key.text.toString().trim()
             if (k.isNotEmpty()) {
@@ -101,13 +123,18 @@ class MainActivity : Activity() {
             edit.putString("model", model.text.toString().trim().ifEmpty { Gemini.DEFAULT_MODEL })
             edit.putInt("voice", voice.selectedItemPosition)
             edit.putInt("dialect", dialect.selectedItemPosition)
+            edit.putBoolean("fast", f)
             edit.apply()
+            open(false)
             Toast.makeText(this, "تحفظ", Toast.LENGTH_SHORT).show()
         }
-        btn("1. عطي إذن الظهور فوق التطبيقات") {
+        btn(set, "إذن الكليك (إمكانية الوصول)") {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        btn(set, "إذن الظهور فوق التطبيقات") {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
         }
-        btn("2. شغل منير") {
+        btn(main, "▶️ شغل منير") {
             if (!Settings.canDrawOverlays(this)) {
                 Toast.makeText(this, "عطي الإذن الأول", Toast.LENGTH_LONG).show()
             } else {
@@ -121,7 +148,8 @@ class MainActivity : Activity() {
                 startActivityForResult(ask, 2)
             }
         }
-        btn("وقف منير") { stopService(Intent(this, RobotService::class.java)) }
+        btn(main, "⏹️ وقف منير") { stopService(Intent(this, RobotService::class.java)) }
+        btn(main, "⚙️ الإعدادات") { open(true) }
         setContentView(ScrollView(this).apply {
             isFillViewport = true
             addView(col)
@@ -142,6 +170,7 @@ class MainActivity : Activity() {
             Toast.makeText(this, "بلا إذن، منير ما غيشوفش الشاشة", Toast.LENGTH_LONG).show()
         }
         startForegroundService(i)
+        if (data != null && resultCode == RESULT_OK) moveTaskToBack(true)
     }
 
     override fun onResume() {

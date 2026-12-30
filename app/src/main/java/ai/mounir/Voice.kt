@@ -57,6 +57,10 @@ class Voice(private val ctx: Context) {
         val key = prefs.getString("key", "").orEmpty()
         val voice = Gemini.VOICES.getOrElse(prefs.getInt("voice", 0)) { Gemini.VOICES[0] }.second
         val style = Gemini.DIALECTS.getOrElse(prefs.getInt("dialect", 0)) { Gemini.DIALECTS[0] }.third
+        if (prefs.getBoolean("fast", true)) {
+            speakPhone(text, done)
+            return
+        }
         thread {
             val result = runCatching {
                 File(ctx.cacheDir, "say$mine.wav").apply { writeBytes(Gemini.speech(key, voice, style, text)) }
@@ -95,6 +99,8 @@ class Voice(private val ctx: Context) {
 
     private fun speakPhone(text: String, done: () -> Unit) {
         after = done
+        val i = ctx.getSharedPreferences("mounir", Context.MODE_PRIVATE).getInt("dialect", 0)
+        tts.setLanguage(Locale.forLanguageTag(Gemini.LOCALES.getOrElse(i) { "ar-MA" }))
         if (!ready || tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id.toString()) != TextToSpeech.SUCCESS) {
             after = null
             done()
@@ -108,6 +114,7 @@ class Voice(private val ctx: Context) {
             return
         }
         val mine = id
+        val lang = Gemini.LOCALES.getOrElse(ctx.getSharedPreferences("mounir", Context.MODE_PRIVATE).getInt("dialect", 0)) { "ar-MA" }
         val r = SpeechRecognizer.createSpeechRecognizer(ctx)
         recognizer = r
         r.setRecognitionListener(object : RecognitionListener {
@@ -133,7 +140,7 @@ class Voice(private val ctx: Context) {
         r.startListening(
             Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-MA")
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
         )
     }
 

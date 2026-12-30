@@ -35,6 +35,9 @@ class RobotService : Service() {
     private lateinit var shot: ScreenShot
     private lateinit var voice: Voice
     private var talking = false
+    private var pending: Pair<Float, Float>? = null
+    private var arrow: TextView? = null
+    private lateinit var params: WindowManager.LayoutParams
     private val history = ArrayList<Pair<String, String>>()
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -50,6 +53,7 @@ class RobotService : Service() {
             try {
                 startFg(true)
                 shot.start(intent!!.getIntExtra("code", 0), data)
+                handler.postDelayed({ greet() }, 900)
             } catch (e: Exception) {
                 say("سمح ليا، ما قدرتش نشوف الشاشة.", 0)
             }
@@ -127,6 +131,7 @@ class RobotService : Service() {
             x = (40 * d).toInt()
             y = (300 * d).toInt()
         }
+        params = lp
         var sx = 0; var sy = 0; var tx = 0f; var ty = 0f; var moved = false
         box.setOnTouchListener { _, e ->
             when (e.action) {
@@ -147,20 +152,82 @@ class RobotService : Service() {
             }
         }
         wm.addView(box, lp)
-        say("سلام! أنا منير 👋 كليكي عليا ونشرح ليك الشاشة.", 4000)
+    }
+
+    private fun greet() {
+        val d = getSharedPreferences("mounir", MODE_PRIVATE).getInt("dialect", 0)
+        reply(when (d) {
+            5 -> "Salut ! Je suis Mounir. Que veux-tu ?"
+            6 -> "Hi! I am Mounir. What do you need?"
+            else -> "سلام! أنا منير. شنو بغيتي؟"
+        }, true)
     }
 
     private fun tap() {
         if (busy) return
-        if (talking || answerOpen) {
-            // a tap while Mounir speaks or listens ends the conversation
+        if (talking) {
             talking = false
             voice.stop()
             hideBubble()
             return
         }
-        history.clear()
-        ask("شوف الشاشة وسولني.")
+        talking = true
+        listen("")
+    }
+
+    private fun point(x: Float, y: Float) {
+        val d = resources.displayMetrics.density
+        val size = (60 * d).toInt()
+        val below = y < size * 2
+        val a = TextView(this).apply {
+            text = if (below) "👆" else "👇"
+            textSize = 36f
+            gravity = Gravity.CENTER
+        }
+        val lp = WindowManager.LayoutParams(
+            size, size, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        )
+        lp.gravity = Gravity.TOP or Gravity.START
+        lp.alpha = 0.8f
+        if (Build.VERSION.SDK_INT >= 28) lp.layoutInDisplayCutoutMode =
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        lp.x = x.toInt() - size / 2
+        lp.y = if (below) y.toInt() else y.toInt() - size
+        wm.addView(a, lp)
+        arrow = a
+        // the robot walks next to the target
+        params.x = (x.toInt() - (55 * d).toInt()).coerceAtLeast(0)
+        val screen = resources.displayMetrics.heightPixels
+        params.y = if (y < screen / 2) (y + 80 * d).toInt() else (y - 340 * d).toInt().coerceAtLeast(0)
+        root?.let { wm.updateViewLayout(it, params) }
+    }
+
+    private fun unpoint() {
+        arrow?.let { wm.removeView(it) }
+        arrow = null
+    }
+
+    private fun click(p: Pair<Float, Float>) {
+        val c = Clicker.me
+        if (c == null) {
+            reply("خاصك تفعل منير فإمكانية الوصول من الإعدادات.", false)
+            return
+        }
+        busy = true
+        hideBubble()
+        unpoint()
+        root?.visibility = android.view.View.GONE
+        handler.postDelayed({
+            c.tap(p.first, p.second)
+            handler.postDelayed({
+                root?.visibility = android.view.View.VISIBLE
+                busy = false
+                ask("كليكيتي. قول ليا بختصار شنو بان دابا.")
+            }, 1500)
+        }, 300)
     }
 
     private fun ask(said: String) {
@@ -178,6 +245,7 @@ class RobotService : Service() {
         val dialect = Gemini.DIALECTS.getOrElse(prefs.getInt("dialect", 0)) { Gemini.DIALECTS[0] }.second
         busy = true
         hideBubble()
+        unpoint()
         root?.visibility = android.view.View.INVISIBLE
         handler.postDelayed({
             shot.capture { picture ->
@@ -189,29 +257,49 @@ class RobotService : Service() {
                     say("كنفكر...", 0)
                     val past = history.toList()
                     thread {
-                        var ok = true
-                        val answer = try {
+                        val r = try {
                             Gemini.explain(key, model, picture, said, past, dialect)
                         } catch (e: Exception) {
-                            ok = false
-                            "سمح ليا، ما قدرتش نتصل. شوف الأنترنيت."
+                            Gemini.Reply("سمح ليا، ما قدرتش نتصل. شوف الأنترنيت.", ok = false)
                         }
                         handler.post {
                             busy = false
-                            if (root != null) reply(said, answer, ok && !answer.contains("(خطأ"))
+                            if (root != null) handle(said, r)
                         }
                     }
                 }
             }
-        }, 350)
+        }, 150)
     }
 
-    private fun reply(said: String, answer: String, ok: Boolean) {
-        say(answer, 0)
-        if (ok) {
-            history.add(said to answer)
-            if (history.size > 4) history.removeAt(0)
+    private fun handle(said: String, r: Gemini.Reply) {
+        val wanted = pending
+        pending = null
+        if (r.ok && r.confirm && wanted != null) {
+            history.add(said to r.say)
+            click(wanted)
+            return
         }
+        if (r.lang in Gemini.DIALECTS.indices) {
+            getSharedPreferences("mounir", MODE_PRIVATE).edit().putInt("dialect", r.lang).apply()
+        }
+        if (r.ok) {
+            history.add(said to r.say)
+            while (history.size > 6) history.removeAt(0)
+        }
+        reply(r.say, r.ok)
+        if (r.ok && r.x in 0..1000 && r.y in 0..1000) {
+            val m = android.util.DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(m)
+            val p = r.x * m.widthPixels / 1000f to r.y * m.heightPixels / 1000f
+            point(p.first, p.second)
+            if (r.tap) pending = p
+        }
+    }
+
+    private fun reply(answer: String, ok: Boolean) {
+        say(answer, 0)
         talking = true
         voice.speak(answer) { if (ok) listen(answer) else talking = false }
     }
@@ -220,7 +308,7 @@ class RobotService : Service() {
         say("$answer\n\n🎤 كنسمعك...", 0)
         voice.listen({ text -> talking = false; ask(text) }) { error ->
             talking = false
-            say("$answer\n\n🎤 سمح ليا، ما سمعتكش (خطأ $error). كليكي عليا جوج مرات.", 0)
+            say("$answer\n\n🎤 سمح ليا، ما سمعتكش (خطأ $error). كليكي عليا.", 0)
         }
     }
 
@@ -245,6 +333,7 @@ class RobotService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        unpoint()
         if (::voice.isInitialized) voice.close()
         if (::shot.isInitialized) shot.stop()
         root?.let { try { wm.removeView(it) } catch (_: Exception) {} }
