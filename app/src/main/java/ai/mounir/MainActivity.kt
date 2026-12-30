@@ -101,9 +101,7 @@ class MainActivity : Activity() {
             addView(col)
         })
 
-        if (Build.VERSION.SDK_INT >= 33) {
-            requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
-        }
+        requestPermissions(arrayOf("android.permission.RECORD_AUDIO", "android.permission.POST_NOTIFICATIONS"), 1)
     }
 
     @Deprecated("Deprecated in Java")

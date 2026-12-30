@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -32,6 +33,9 @@ class RobotService : Service() {
     private var busy = false
     private var answerOpen = false
     private lateinit var shot: ScreenShot
+    private lateinit var voice: Voice
+    private var talking = false
+    private val history = ArrayList<Pair<String, String>>()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -59,6 +63,7 @@ class RobotService : Service() {
         if (!Settings.canDrawOverlays(this)) { stopSelf(); return }
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         shot = ScreenShot(this) { say("وقفات مشاركة الشاشة. كليكي \"شغل منير\" مرة أخرى.", 0) }
+        voice = Voice(this)
         show()
     }
 
@@ -74,12 +79,16 @@ class RobotService : Service() {
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "وقف", stop)
             .build()
+        val mic = checkSelfPermission("android.permission.RECORD_AUDIO") == PackageManager.PERMISSION_GRANTED
         if (Build.VERSION.SDK_INT >= 34) {
             var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             if (capture) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            if (capture && mic) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             startForeground(1, notif, type)
         } else if (capture && Build.VERSION.SDK_INT >= 29) {
-            startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            if (mic && Build.VERSION.SDK_INT >= 30) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            startForeground(1, notif, type)
         } else {
             startForeground(1, notif)
         }
@@ -143,7 +152,18 @@ class RobotService : Service() {
 
     private fun tap() {
         if (busy) return
-        if (answerOpen) { hideBubble(); return }
+        if (talking || answerOpen) {
+            // a tap while Mounir speaks or listens ends the conversation
+            talking = false
+            voice.stop()
+            hideBubble()
+            return
+        }
+        history.clear()
+        ask("شوف الشاشة وسولني.")
+    }
+
+    private fun ask(said: String) {
         if (!shot.ready) {
             say("باش نشوف الشاشة، حل التطبيق وكليكي \"شغل منير\".", 0)
             return
@@ -165,21 +185,45 @@ class RobotService : Service() {
                     busy = false
                     say("سمح ليا، ما قدرتش ناخد الصورة.", 0)
                 } else {
-                    say("كنشوف...", 0)
+                    say("كنفكر...", 0)
+                    val past = history.toList()
                     thread {
+                        var ok = true
                         val answer = try {
-                            Gemini.explain(key, model, picture)
+                            Gemini.explain(key, model, picture, said, past)
                         } catch (e: Exception) {
+                            ok = false
                             "سمح ليا، ما قدرتش نتصل. شوف الأنترنيت."
                         }
                         handler.post {
                             busy = false
-                            if (root != null) say(answer, 0)
+                            if (root != null) reply(said, answer, ok && !answer.contains("(خطأ"))
                         }
                     }
                 }
             }
         }, 350)
+    }
+
+    private fun reply(said: String, answer: String, ok: Boolean) {
+        say(answer, 0)
+        if (ok) {
+            history.add(said to answer)
+            if (history.size > 4) history.removeAt(0)
+        }
+        talking = true
+        val spoke = voice.speak(answer) { if (ok) listen(answer) else talking = false }
+        if (!spoke) {
+            if (ok) listen(answer) else talking = false
+        }
+    }
+
+    private fun listen(answer: String) {
+        say("$answer\n\n🎤 كنسمعك...", 0)
+        voice.listen({ text -> talking = false; ask(text) }) { error ->
+            talking = false
+            say("$answer\n\n🎤 سمح ليا، ما سمعتكش (خطأ $error). كليكي عليا جوج مرات.", 0)
+        }
     }
 
     private fun hideBubble() {
@@ -203,6 +247,7 @@ class RobotService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        if (::voice.isInitialized) voice.close()
         if (::shot.isInitialized) shot.stop()
         root?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         root = null
