@@ -57,10 +57,6 @@ class Voice(private val ctx: Context) {
         val key = prefs.getString("key", "").orEmpty()
         val voice = Gemini.VOICES.getOrElse(prefs.getInt("voice", 0)) { Gemini.VOICES[0] }.second
         val style = Gemini.DIALECTS.getOrElse(prefs.getInt("dialect", 0)) { Gemini.DIALECTS[0] }.third
-        if (prefs.getBoolean("fast", true)) {
-            speakPhone(text, done)
-            return
-        }
         thread {
             val result = runCatching {
                 File(ctx.cacheDir, "say$mine.wav").apply { writeBytes(Gemini.speech(key, voice, style, text)) }
