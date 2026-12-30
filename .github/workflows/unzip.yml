@@ -8,7 +8,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
-          unzip -o "mounir (2).zip" -d /tmp/x
+          for f in mounir*.zip; do unzip -o "$f" -d /tmp/x; done
           cp -a /tmp/x/mounir/. .
           rm mounir*.zip
       - run: |
