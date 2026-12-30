@@ -8,9 +8,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
-          unzip -o mounir.zip -d /tmp/x
+          unzip -o "mounir (2).zip" -d /tmp/x
           cp -a /tmp/x/mounir/. .
-          rm mounir.zip
+          rm mounir*.zip
       - run: |
           git config user.name "github-actions"
           git config user.email "actions@github.com"
