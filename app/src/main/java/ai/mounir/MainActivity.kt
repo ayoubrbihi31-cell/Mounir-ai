@@ -13,7 +13,10 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.View
+import android.view.ViewGroup
+import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.Spinner
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -60,6 +63,27 @@ class MainActivity : Activity() {
         val model = field("الموديل", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
         model.setText(prefs.getString("model", Gemini.DEFAULT_MODEL))
 
+        fun choice(title: String, names: List<String>, selected: Int): Spinner {
+            col.addView(TextView(this).apply {
+                text = title
+                setTextColor(Color.parseColor("#38BDF8"))
+            })
+            val adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, names) {
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+                    super.getView(position, convertView, parent).also {
+                        (it as TextView).setTextColor(Color.WHITE)
+                    }
+            }
+            adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            val s = Spinner(this)
+            s.adapter = adapter
+            s.setSelection(selected.coerceIn(0, names.size - 1))
+            col.addView(s)
+            return s
+        }
+        val voice = choice("الصوت", Gemini.VOICES.map { it.first }, prefs.getInt("voice", 0))
+        val dialect = choice("اللهجة", Gemini.DIALECTS.map { it.first }, prefs.getInt("dialect", 0))
+
         fun btn(t: String, f: () -> Unit) {
             col.addView(Button(this).apply {
                 text = t
@@ -75,6 +99,8 @@ class MainActivity : Activity() {
                 key.hint = "المفتاح محفوظ ✅"
             }
             edit.putString("model", model.text.toString().trim().ifEmpty { Gemini.DEFAULT_MODEL })
+            edit.putInt("voice", voice.selectedItemPosition)
+            edit.putInt("dialect", dialect.selectedItemPosition)
             edit.apply()
             Toast.makeText(this, "تحفظ", Toast.LENGTH_SHORT).show()
         }

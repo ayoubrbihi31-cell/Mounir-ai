@@ -2,6 +2,7 @@ package ai.mounir
 
 import android.content.Context
 import android.content.Intent
+import android.media.MediaPlayer
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -10,7 +11,10 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.widget.Toast
+import java.io.File
 import java.util.Locale
+import kotlin.concurrent.thread
 
 class Voice(private val ctx: Context) {
     private val main = Handler(Looper.getMainLooper())
@@ -19,6 +23,7 @@ class Voice(private val ctx: Context) {
     private var after: (() -> Unit)? = null
     private var recognizer: SpeechRecognizer? = null
     private lateinit var tts: TextToSpeech
+    private var player: MediaPlayer? = null
 
     init {
         tts = TextToSpeech(ctx) { status ->
@@ -44,12 +49,56 @@ class Voice(private val ctx: Context) {
         }
     }
 
-    // Returns false when the phone has no Arabic voice
-    fun speak(text: String, done: () -> Unit): Boolean {
+    // Speaks with the Gemini voice, and with the phone's voice if that fails
+    fun speak(text: String, done: () -> Unit) {
         stop()
-        if (!ready) return false
+        val mine = id
+        val prefs = ctx.getSharedPreferences("mounir", Context.MODE_PRIVATE)
+        val key = prefs.getString("key", "").orEmpty()
+        val voice = Gemini.VOICES.getOrElse(prefs.getInt("voice", 0)) { Gemini.VOICES[0] }.second
+        val style = Gemini.DIALECTS.getOrElse(prefs.getInt("dialect", 0)) { Gemini.DIALECTS[0] }.third
+        thread {
+            val result = runCatching {
+                File(ctx.cacheDir, "say$mine.wav").apply { writeBytes(Gemini.speech(key, voice, style, text)) }
+            }
+            main.post {
+                val file = result.getOrNull()
+                if (mine != id) {
+                    file?.delete()
+                } else if (file == null || !play(file, mine, done)) {
+                    val why = result.exceptionOrNull()?.message.orEmpty()
+                    Toast.makeText(ctx, "صوت Gemini ما خدمش $why", Toast.LENGTH_LONG).show()
+                    speakPhone(text, done)
+                }
+            }
+        }
+    }
+
+    private fun play(file: File, mine: Int, done: () -> Unit): Boolean {
+        val p = MediaPlayer()
+        return try {
+            p.setDataSource(file.absolutePath)
+            p.setOnCompletionListener {
+                file.delete()
+                if (mine == id) done()
+            }
+            p.prepare()
+            p.start()
+            player = p
+            true
+        } catch (e: Exception) {
+            p.release()
+            file.delete()
+            false
+        }
+    }
+
+    private fun speakPhone(text: String, done: () -> Unit) {
         after = done
-        return tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id.toString()) == TextToSpeech.SUCCESS
+        if (!ready || tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id.toString()) != TextToSpeech.SUCCESS) {
+            after = null
+            done()
+        }
     }
 
     fun listen(heard: (String) -> Unit, failed: (Int) -> Unit) {
@@ -92,6 +141,8 @@ class Voice(private val ctx: Context) {
         id++
         after = null
         if (ready) tts.stop()
+        player?.release()
+        player = null
         recognizer?.destroy()
         recognizer = null
     }

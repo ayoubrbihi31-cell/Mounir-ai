@@ -175,6 +175,7 @@ class RobotService : Service() {
             say("دخل مفتاح Gemini فالتطبيق الأول.", 0)
             return
         }
+        val dialect = Gemini.DIALECTS.getOrElse(prefs.getInt("dialect", 0)) { Gemini.DIALECTS[0] }.second
         busy = true
         hideBubble()
         root?.visibility = android.view.View.INVISIBLE
@@ -190,7 +191,7 @@ class RobotService : Service() {
                     thread {
                         var ok = true
                         val answer = try {
-                            Gemini.explain(key, model, picture, said, past)
+                            Gemini.explain(key, model, picture, said, past, dialect)
                         } catch (e: Exception) {
                             ok = false
                             "سمح ليا، ما قدرتش نتصل. شوف الأنترنيت."
@@ -212,10 +213,7 @@ class RobotService : Service() {
             if (history.size > 4) history.removeAt(0)
         }
         talking = true
-        val spoke = voice.speak(answer) { if (ok) listen(answer) else talking = false }
-        if (!spoke) {
-            if (ok) listen(answer) else talking = false
-        }
+        voice.speak(answer) { if (ok) listen(answer) else talking = false }
     }
 
     private fun listen(answer: String) {
