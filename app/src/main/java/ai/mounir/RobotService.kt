@@ -20,6 +20,7 @@ import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import kotlin.concurrent.thread
 import kotlin.math.abs
 
 class RobotService : Service() {
@@ -28,30 +29,40 @@ class RobotService : Service() {
     private lateinit var robot: RobotView
     private lateinit var bubble: TextView
     private val handler = Handler(Looper.getMainLooper())
-    private var n = 0
-    private val lines = listOf(
-        "سلام! أنا منير 👋",
-        "أنا هنا باش نعاونك.",
-        "جرني فين بغيتي.",
-        "قريباً غنشرح ليك أي تطبيق."
-    )
+    private var busy = false
+    private var answerOpen = false
+    private lateinit var shot: ScreenShot
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == "STOP") stopSelf()
+        if (intent?.action == "STOP") {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        @Suppress("DEPRECATION")
+        val data = intent?.getParcelableExtra<Intent>("data")
+        if (data != null && root != null) {
+            try {
+                startFg(true)
+                shot.start(intent!!.getIntExtra("code", 0), data)
+            } catch (e: Exception) {
+                say("سمح ليا، ما قدرتش نشوف الشاشة.", 0)
+            }
+        }
         return START_STICKY
     }
 
     override fun onCreate() {
         super.onCreate()
-        startFg()
+        startFg(false)
         if (!Settings.canDrawOverlays(this)) { stopSelf(); return }
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        shot = ScreenShot(this) { say("وقفات مشاركة الشاشة. كليكي \"شغل منير\" مرة أخرى.", 0) }
         show()
     }
 
-    private fun startFg() {
+    private fun startFg(capture: Boolean) {
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(NotificationChannel("mounir", "منير", NotificationManager.IMPORTANCE_LOW))
         val stop = PendingIntent.getService(
@@ -64,7 +75,11 @@ class RobotService : Service() {
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "وقف", stop)
             .build()
         if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            if (capture) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            startForeground(1, notif, type)
+        } else if (capture && Build.VERSION.SDK_INT >= 29) {
+            startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         } else {
             startForeground(1, notif)
         }
@@ -76,6 +91,7 @@ class RobotService : Service() {
         bubble = TextView(this).apply {
             setTextColor(Color.WHITE)
             textSize = 14f
+            maxWidth = (280 * d).toInt()
             setPadding((10 * d).toInt(), (6 * d).toInt(), (10 * d).toInt(), (6 * d).toInt())
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#101827"))
@@ -117,28 +133,77 @@ class RobotService : Service() {
                     }
                     true
                 }
-                MotionEvent.ACTION_UP -> { robot.walking = false; if (!moved) say(); true }
+                MotionEvent.ACTION_UP -> { robot.walking = false; if (!moved) tap(); true }
                 else -> false
             }
         }
         wm.addView(box, lp)
-        say()
+        say("سلام! أنا منير 👋 كليكي عليا ونشرح ليك الشاشة.", 4000)
     }
 
-    private fun say() {
-        bubble.text = lines[n % lines.size]
-        n++
-        bubble.visibility = android.view.View.VISIBLE
-        robot.waving = true
-        handler.removeCallbacksAndMessages(null)
+    private fun tap() {
+        if (busy) return
+        if (answerOpen) { hideBubble(); return }
+        if (!shot.ready) {
+            say("باش نشوف الشاشة، حل التطبيق وكليكي \"شغل منير\".", 0)
+            return
+        }
+        val prefs = getSharedPreferences("mounir", MODE_PRIVATE)
+        val key = prefs.getString("key", "").orEmpty()
+        val model = prefs.getString("model", Gemini.DEFAULT_MODEL).orEmpty()
+        if (key.isEmpty()) {
+            say("دخل مفتاح Gemini فالتطبيق الأول.", 0)
+            return
+        }
+        busy = true
+        hideBubble()
+        root?.visibility = android.view.View.INVISIBLE
         handler.postDelayed({
-            bubble.visibility = android.view.View.GONE
-            robot.waving = false
-        }, 3000)
+            shot.capture { picture ->
+                root?.visibility = android.view.View.VISIBLE
+                if (picture == null) {
+                    busy = false
+                    say("سمح ليا، ما قدرتش ناخد الصورة.", 0)
+                } else {
+                    say("كنشوف...", 0)
+                    thread {
+                        val answer = try {
+                            Gemini.explain(key, model, picture)
+                        } catch (e: Exception) {
+                            "سمح ليا، ما قدرتش نتصل. شوف الأنترنيت."
+                        }
+                        handler.post {
+                            busy = false
+                            if (root != null) say(answer, 0)
+                        }
+                    }
+                }
+            }
+        }, 350)
+    }
+
+    private fun hideBubble() {
+        handler.removeCallbacksAndMessages(null)
+        bubble.visibility = android.view.View.GONE
+        robot.waving = false
+        answerOpen = false
+    }
+
+    // ms = 0: the bubble stays until the robot is tapped
+    private fun say(text: String, ms: Long) {
+        hideBubble()
+        bubble.text = text
+        bubble.visibility = android.view.View.VISIBLE
+        answerOpen = ms == 0L
+        if (ms > 0) {
+            robot.waving = true
+            handler.postDelayed({ hideBubble() }, ms)
+        }
     }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        if (::shot.isInitialized) shot.stop()
         root?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         root = null
         super.onDestroy()

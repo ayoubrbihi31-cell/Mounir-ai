@@ -3,6 +3,11 @@ package ai.mounir
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
+import android.media.projection.MediaProjectionConfig
+import android.media.projection.MediaProjectionManager
+import android.text.InputType
+import android.widget.EditText
+import android.widget.ScrollView
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -37,11 +42,41 @@ class MainActivity : Activity() {
         }
         col.addView(status)
 
+        val prefs = getSharedPreferences("mounir", MODE_PRIVATE)
+        fun field(h: String, type: Int): EditText {
+            val e = EditText(this).apply {
+                hint = h
+                inputType = type
+                setTextColor(Color.WHITE)
+                setHintTextColor(Color.GRAY)
+            }
+            col.addView(e)
+            return e
+        }
+        val key = field(
+            if (prefs.getString("key", "").isNullOrEmpty()) "لصق مفتاح Gemini هنا" else "المفتاح محفوظ ✅",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        )
+        val model = field("الموديل", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+        model.setText(prefs.getString("model", Gemini.DEFAULT_MODEL))
+
         fun btn(t: String, f: () -> Unit) {
             col.addView(Button(this).apply {
                 text = t
                 setOnClickListener { f() }
             })
+        }
+        btn("احفظ الإعدادات") {
+            val edit = prefs.edit()
+            val k = key.text.toString().trim()
+            if (k.isNotEmpty()) {
+                edit.putString("key", k)
+                key.setText("")
+                key.hint = "المفتاح محفوظ ✅"
+            }
+            edit.putString("model", model.text.toString().trim().ifEmpty { Gemini.DEFAULT_MODEL })
+            edit.apply()
+            Toast.makeText(this, "تحفظ", Toast.LENGTH_SHORT).show()
         }
         btn("1. عطي إذن الظهور فوق التطبيقات") {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
@@ -50,15 +85,39 @@ class MainActivity : Activity() {
             if (!Settings.canDrawOverlays(this)) {
                 Toast.makeText(this, "عطي الإذن الأول", Toast.LENGTH_LONG).show()
             } else {
-                startForegroundService(Intent(this, RobotService::class.java))
+                val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                val ask = if (Build.VERSION.SDK_INT >= 34) {
+                    mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+                } else {
+                    mpm.createScreenCaptureIntent()
+                }
+                @Suppress("DEPRECATION")
+                startActivityForResult(ask, 2)
             }
         }
         btn("وقف منير") { stopService(Intent(this, RobotService::class.java)) }
-        setContentView(col)
+        setContentView(ScrollView(this).apply {
+            isFillViewport = true
+            addView(col)
+        })
 
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
         }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 2) return
+        val i = Intent(this, RobotService::class.java)
+        if (resultCode == RESULT_OK && data != null) {
+            i.putExtra("code", resultCode).putExtra("data", data)
+        } else {
+            Toast.makeText(this, "بلا إذن، منير ما غيشوفش الشاشة", Toast.LENGTH_LONG).show()
+        }
+        startForegroundService(i)
     }
 
     override fun onResume() {
